@@ -1,0 +1,1000 @@
+// ============================================================
+//  خيمة أبو عائشة للمأكولات التقليدية
+//  مخطط قاعدة البيانات — PostgreSQL / Supabase
+//  المرحلة 1: الأساس الكامل لكل الوحدات
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ============================================================
+//  التعدادات
+// ============================================================
+
+enum Role {
+  OWNER
+  MANAGER
+  CASHIER
+  KITCHEN
+  EMPLOYEE
+  ACCOUNTANT
+}
+
+enum OrderType {
+  DINE_IN
+  TAKEAWAY
+  DELIVERY
+}
+
+enum OrderStatus {
+  DRAFT
+  PLACED
+  PREPARING
+  READY
+  SERVED
+  COMPLETED
+  CANCELLED
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  TRANSFER
+  WALLET
+  CUSTOMER_CREDIT
+}
+
+enum DiscountType {
+  PERCENT
+  AMOUNT
+}
+
+enum StockMoveType {
+  PURCHASE
+  SALE_CONSUMPTION
+  SALE_REVERSAL
+  MANUAL_IN
+  MANUAL_OUT
+  WASTE
+  RETURN_TO_SUPPLIER
+  ADJUSTMENT
+  STOCKTAKE
+}
+
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+  LATE
+  LEAVE
+  HOLIDAY
+}
+
+enum AdjustmentType {
+  BONUS
+  PENALTY
+  ADVANCE
+  ALLOWANCE
+  DEDUCTION
+}
+
+enum PayrollStatus {
+  DRAFT
+  APPROVED
+  PAID
+}
+
+enum NotificationKind {
+  LOW_STOCK
+  EXPIRING_SOON
+  SALARY_DUE
+  SUPPLIER_DUE
+  CLOSING_MISSING
+  BACKUP_DUE
+  ANOMALY
+}
+
+enum MediaKind {
+  LOGO
+  BANNER
+  COVER
+  PRODUCT
+  CATEGORY
+  EMPLOYEE
+  SUPPLIER
+  PROMO
+}
+
+// ============================================================
+//  المطعم والإعدادات
+// ============================================================
+
+model Restaurant {
+  id            String   @id @default(uuid()) @db.Uuid
+  name          String
+  legalName     String?
+  phone         String?
+  address       String?
+  taxNumber     String?
+  /// البيانات الإلزامية على الفاتورة الجزائرية — اختيارية هنا، تُطبع إن مُلئت
+  nif           String? // رقم التعريف الجبائي
+  nis           String? // رقم التعريف الإحصائي
+  rc            String? // السجل التجاري
+  ai            String? // المادة الضريبية
+  currency      String   @default("DZD")
+  locale        String   @default("ar-DZ")
+  timezone      String   @default("Africa/Algiers")
+  taxRate       Decimal  @default(0.19) @db.Decimal(5, 4) // TVA الجزائر 19%
+  taxInclusive  Boolean  @default(true)
+  serviceRate   Decimal  @default(0) @db.Decimal(5, 4)
+  deliveryFee   Decimal  @default(0) @db.Decimal(12, 2)
+  logoId        String?  @db.Uuid
+  bannerId      String?  @db.Uuid
+  receiptHeader String?
+  receiptFooter String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  logo   Media? @relation("RestaurantLogo", fields: [logoId], references: [id])
+  banner Media? @relation("RestaurantBanner", fields: [bannerId], references: [id])
+
+  @@map("restaurants")
+}
+
+// ============================================================
+//  المستخدمون والصلاحيات
+// ============================================================
+
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  username     String    @unique
+  email        String?   @unique
+  phone        String?
+  passwordHash String
+  fullName     String
+  role         Role      @default(EMPLOYEE)
+  /// صلاحيات إضافية أو مسحوبة فوق صلاحيات الدور: { "granted": [], "revoked": [] }
+  permissions  Json      @default("{\"granted\":[],\"revoked\":[]}")
+  pinCode      String? // رقم سري سريع لشاشة الكاشير
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+  employeeId   String?   @unique @db.Uuid
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  employee      Employee?      @relation(fields: [employeeId], references: [id])
+  refreshTokens RefreshToken[]
+  auditLogs     AuditLog[]
+  orders        Order[]
+  shifts        Shift[]
+  expenses      Expense[]
+  stockMoves    StockMovement[]
+  notifications Notification[]
+
+  @@index([role])
+  @@index([deletedAt])
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  tokenHash String    @unique
+  userAgent String?
+  ip        String?
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}
+
+model AuditLog {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String?  @db.Uuid
+  action    String // CREATE / UPDATE / DELETE / LOGIN / REFUND ...
+  entity    String // اسم الجدول
+  entityId  String?
+  before    Json?
+  after     Json?
+  ip        String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([entity, entityId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// ============================================================
+//  الوسائط
+// ============================================================
+
+model Media {
+  id         String    @id @default(uuid()) @db.Uuid
+  kind       MediaKind
+  bucket     String    @default("media")
+  path       String // المسار داخل Supabase Storage
+  url        String
+  width      Int?
+  height     Int?
+  sizeBytes  Int?
+  mimeType   String?
+  blurHash   String?
+  altText    String?
+  uploadedBy String?   @db.Uuid
+  createdAt  DateTime  @default(now())
+  deletedAt  DateTime?
+
+  restaurantLogos   Restaurant[] @relation("RestaurantLogo")
+  restaurantBanners Restaurant[] @relation("RestaurantBanner")
+  categories        Category[]
+  products          Product[]
+  employees         Employee[]
+  suppliers         Supplier[]
+  promotions        Promotion[]
+
+  @@index([kind])
+  @@map("media")
+}
+
+// ============================================================
+//  القائمة
+// ============================================================
+
+model Category {
+  id        String    @id @default(uuid()) @db.Uuid
+  name      String
+  nameFr    String?
+  slug      String    @unique
+  imageId   String?   @db.Uuid
+  color     String? // لون البطاقة في شاشة الكاشير
+  sortOrder Int       @default(0)
+  isActive  Boolean   @default(true)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  image    Media?    @relation(fields: [imageId], references: [id])
+  products Product[]
+
+  @@index([isActive, sortOrder])
+  @@map("categories")
+}
+
+model Product {
+  id          String    @id @default(uuid()) @db.Uuid
+  categoryId  String    @db.Uuid
+  name        String
+  nameFr      String?
+  description String?
+  sku         String?   @unique
+  barcode     String?   @unique
+  imageId     String?   @db.Uuid
+  price       Decimal   @db.Decimal(12, 2)
+  /// تكلفة محسوبة من الوصفة، تُحدَّث تلقائياً
+  costPrice   Decimal   @default(0) @db.Decimal(12, 2)
+  prepMinutes Int       @default(10)
+  calories    Int?
+  isAvailable Boolean   @default(true)
+  isCombo     Boolean   @default(false)
+  sortOrder   Int       @default(0)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  category      Category            @relation(fields: [categoryId], references: [id])
+  image         Media?              @relation(fields: [imageId], references: [id])
+  recipeItems   RecipeItem[]
+  priceHistory  PriceHistory[]
+  orderItems    OrderItem[]
+  modifierLinks ProductModifier[]
+  comboParts    ComboItem[]         @relation("ComboParent")
+  partOfCombos  ComboItem[]         @relation("ComboChild")
+
+  @@index([categoryId, isAvailable])
+  @@index([name])
+  @@map("products")
+}
+
+model PriceHistory {
+  id        String   @id @default(uuid()) @db.Uuid
+  productId String   @db.Uuid
+  oldPrice  Decimal  @db.Decimal(12, 2)
+  newPrice  Decimal  @db.Decimal(12, 2)
+  oldCost   Decimal  @db.Decimal(12, 2)
+  newCost   Decimal  @db.Decimal(12, 2)
+  reason    String?
+  changedBy String?  @db.Uuid
+  createdAt DateTime @default(now())
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId, createdAt])
+  @@map("price_history")
+}
+
+model ModifierGroup {
+  id         String    @id @default(uuid()) @db.Uuid
+  name       String // مثال: "إضافات"، "درجة الحرارة"
+  minSelect  Int       @default(0)
+  maxSelect  Int       @default(1)
+  isRequired Boolean   @default(false)
+  sortOrder  Int       @default(0)
+  deletedAt  DateTime?
+
+  options  Modifier[]
+  products ProductModifier[]
+
+  @@map("modifier_groups")
+}
+
+model Modifier {
+  id           String    @id @default(uuid()) @db.Uuid
+  groupId      String    @db.Uuid
+  name         String // مثال: "جبن إضافي"
+  price        Decimal   @default(0) @db.Decimal(12, 2)
+  cost         Decimal   @default(0) @db.Decimal(12, 2)
+  ingredientId String?   @db.Uuid
+  qtyPerUnit   Decimal?  @db.Decimal(12, 4)
+  isActive     Boolean   @default(true)
+  deletedAt    DateTime?
+
+  group      ModifierGroup       @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  ingredient Ingredient?         @relation(fields: [ingredientId], references: [id])
+  orderItems OrderItemModifier[]
+
+  @@index([groupId])
+  @@map("modifiers")
+}
+
+model ProductModifier {
+  productId String @db.Uuid
+  groupId   String @db.Uuid
+
+  product Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
+  group   ModifierGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  @@id([productId, groupId])
+  @@map("product_modifiers")
+}
+
+model ComboItem {
+  id        String  @id @default(uuid()) @db.Uuid
+  comboId   String  @db.Uuid
+  productId String  @db.Uuid
+  quantity  Decimal @default(1) @db.Decimal(10, 2)
+
+  combo   Product @relation("ComboParent", fields: [comboId], references: [id], onDelete: Cascade)
+  product Product @relation("ComboChild", fields: [productId], references: [id])
+
+  @@unique([comboId, productId])
+  @@map("combo_items")
+}
+
+model Promotion {
+  id           String       @id @default(uuid()) @db.Uuid
+  name         String
+  code         String?      @unique
+  discountType DiscountType @default(PERCENT)
+  value        Decimal      @db.Decimal(12, 2)
+  minSubtotal  Decimal      @default(0) @db.Decimal(12, 2)
+  imageId      String?      @db.Uuid
+  startsAt     DateTime
+  endsAt       DateTime
+  /// أيام الأسبوع المسموحة [0..6]، فارغة = كل الأيام
+  weekdays     Int[]        @default([])
+  maxUses      Int?
+  usedCount    Int          @default(0)
+  isActive     Boolean      @default(true)
+  createdAt    DateTime     @default(now())
+  deletedAt    DateTime?
+
+  image  Media?  @relation(fields: [imageId], references: [id])
+  orders Order[]
+
+  @@index([isActive, startsAt, endsAt])
+  @@map("promotions")
+}
+
+// ============================================================
+//  المخزون والوصفات
+// ============================================================
+
+enum UnitDimension {
+  WEIGHT
+  VOLUME
+  COUNT
+}
+
+model Unit {
+  id         String        @id @default(uuid()) @db.Uuid
+  name       String        @unique
+  symbol     String
+  /// البُعد الفيزيائي — يمنع وصفة تطلب «٢ لتر لحم»
+  dimension  UnitDimension
+  /// معامل التحويل إلى وحدة البُعد المرجعية (كغ، لتر، حبة)
+  baseFactor Decimal       @default(1) @db.Decimal(12, 6)
+
+  ingredients Ingredient[]
+  recipeItems RecipeItem[]
+
+  @@map("units")
+}
+
+model Ingredient {
+  id          String    @id @default(uuid()) @db.Uuid
+  name        String
+  sku         String?   @unique
+  groupName   String? // لحوم، خضار، بهارات، تغليف...
+  unitId      String    @db.Uuid
+  /// الكمية الحالية بالوحدة الأساسية
+  quantity    Decimal   @default(0) @db.Decimal(14, 4)
+  minQuantity Decimal   @default(0) @db.Decimal(14, 4)
+  /// متوسط التكلفة المرجح لكل وحدة
+  avgCost     Decimal   @default(0) @db.Decimal(12, 4)
+  lastCost    Decimal   @default(0) @db.Decimal(12, 4)
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  unit          Unit            @relation(fields: [unitId], references: [id])
+  recipeItems   RecipeItem[]
+  stockMoves    StockMovement[]
+  batches       StockBatch[]
+  purchaseItems PurchaseItem[]
+  modifiers     Modifier[]
+
+  @@index([groupName])
+  @@index([isActive])
+  @@map("ingredients")
+}
+
+model StockBatch {
+  id           String    @id @default(uuid()) @db.Uuid
+  ingredientId String    @db.Uuid
+  quantity     Decimal   @db.Decimal(14, 4)
+  unitCost     Decimal   @db.Decimal(12, 4)
+  expiresAt    DateTime?
+  receivedAt   DateTime  @default(now())
+  purchaseId   String?   @db.Uuid
+
+  ingredient Ingredient @relation(fields: [ingredientId], references: [id], onDelete: Cascade)
+  purchase   Purchase?  @relation(fields: [purchaseId], references: [id])
+
+  @@index([ingredientId, expiresAt])
+  @@map("stock_batches")
+}
+
+model RecipeItem {
+  id           String  @id @default(uuid()) @db.Uuid
+  productId    String  @db.Uuid
+  ingredientId String  @db.Uuid
+  quantity     Decimal @db.Decimal(12, 4)
+  unitId       String  @db.Uuid
+  note         String?
+
+  product    Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+  ingredient Ingredient @relation(fields: [ingredientId], references: [id])
+  unit       Unit       @relation(fields: [unitId], references: [id])
+
+  @@unique([productId, ingredientId])
+  @@map("recipe_items")
+}
+
+model StockMovement {
+  id           String        @id @default(uuid()) @db.Uuid
+  ingredientId String        @db.Uuid
+  type         StockMoveType
+  /// موجب = دخول، سالب = خروج
+  quantity     Decimal       @db.Decimal(14, 4)
+  unitCost     Decimal       @default(0) @db.Decimal(12, 4)
+  balanceAfter Decimal       @db.Decimal(14, 4)
+  reference    String? // رقم فاتورة الشراء أو الطلب
+  orderId      String?       @db.Uuid
+  note         String?
+  createdBy    String?       @db.Uuid
+  createdAt    DateTime      @default(now())
+
+  ingredient Ingredient @relation(fields: [ingredientId], references: [id])
+  order      Order?     @relation(fields: [orderId], references: [id])
+  user       User?      @relation(fields: [createdBy], references: [id])
+
+  @@index([ingredientId, createdAt])
+  @@index([type, createdAt])
+  @@map("stock_movements")
+}
+
+// ============================================================
+//  الموردون والمشتريات
+// ============================================================
+
+model Supplier {
+  id        String    @id @default(uuid()) @db.Uuid
+  name      String
+  company   String?
+  phone     String?
+  email     String?
+  address   String?
+  logoId    String?   @db.Uuid
+  taxNumber String?
+  /// الرصيد المستحق للمورد (موجب = علينا له)
+  balance   Decimal   @default(0) @db.Decimal(14, 2)
+  notes     String?
+  isActive  Boolean   @default(true)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  logo      Media?            @relation(fields: [logoId], references: [id])
+  purchases Purchase[]
+  payments  SupplierPayment[]
+
+  @@index([name])
+  @@map("suppliers")
+}
+
+model Purchase {
+  id            String    @id @default(uuid()) @db.Uuid
+  number        String    @unique
+  supplierId    String    @db.Uuid
+  invoiceNumber String?
+  subtotal      Decimal   @default(0) @db.Decimal(14, 2)
+  taxAmount     Decimal   @default(0) @db.Decimal(14, 2)
+  total         Decimal   @default(0) @db.Decimal(14, 2)
+  paidAmount    Decimal   @default(0) @db.Decimal(14, 2)
+  purchasedAt   DateTime  @default(now())
+  note          String?
+  createdBy     String?   @db.Uuid
+  createdAt     DateTime  @default(now())
+  deletedAt     DateTime?
+
+  supplier Supplier       @relation(fields: [supplierId], references: [id])
+  items    PurchaseItem[]
+  batches  StockBatch[]
+
+  @@index([supplierId, purchasedAt])
+  @@map("purchases")
+}
+
+model PurchaseItem {
+  id           String    @id @default(uuid()) @db.Uuid
+  purchaseId   String    @db.Uuid
+  ingredientId String    @db.Uuid
+  quantity     Decimal   @db.Decimal(14, 4)
+  unitCost     Decimal   @db.Decimal(12, 4)
+  total        Decimal   @db.Decimal(14, 2)
+  expiresAt    DateTime?
+
+  purchase   Purchase   @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  ingredient Ingredient @relation(fields: [ingredientId], references: [id])
+
+  @@map("purchase_items")
+}
+
+model SupplierPayment {
+  id         String        @id @default(uuid()) @db.Uuid
+  supplierId String        @db.Uuid
+  amount     Decimal       @db.Decimal(14, 2)
+  method     PaymentMethod @default(CASH)
+  note       String?
+  paidAt     DateTime      @default(now())
+  createdBy  String?       @db.Uuid
+
+  supplier Supplier @relation(fields: [supplierId], references: [id])
+
+  @@index([supplierId, paidAt])
+  @@map("supplier_payments")
+}
+
+// ============================================================
+//  العملاء
+// ============================================================
+
+model Customer {
+  id            String    @id @default(uuid()) @db.Uuid
+  name          String
+  phone         String?   @unique
+  email         String?
+  address       String?
+  notes         String?
+  loyaltyPoints Int       @default(0)
+  /// موجب = رصيد للعميل عندنا، سالب = دين عليه
+  balance       Decimal   @default(0) @db.Decimal(14, 2)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  orders            Order[]
+  loyaltyTxns       LoyaltyTransaction[]
+
+  @@index([phone])
+  @@index([name])
+  @@map("customers")
+}
+
+model LoyaltyTransaction {
+  id         String   @id @default(uuid()) @db.Uuid
+  customerId String   @db.Uuid
+  points     Int // موجب = كسب، سالب = استبدال
+  orderId    String?  @db.Uuid
+  reason     String?
+  createdAt  DateTime @default(now())
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId, createdAt])
+  @@map("loyalty_transactions")
+}
+
+// ============================================================
+//  الطاولات والطلبات
+// ============================================================
+
+model DiningTable {
+  id       String  @id @default(uuid()) @db.Uuid
+  name     String  @unique // "خيمة ١"، "صالة ٣"
+  area     String?
+  capacity Int     @default(4)
+  isActive Boolean @default(true)
+
+  orders Order[]
+
+  @@map("dining_tables")
+}
+
+model Order {
+  id             String       @id @default(uuid()) @db.Uuid
+  number         String       @unique
+  type           OrderType    @default(DINE_IN)
+  status         OrderStatus  @default(DRAFT)
+  tableId        String?      @db.Uuid
+  customerId     String?      @db.Uuid
+  cashierId      String       @db.Uuid
+  shiftId        String?      @db.Uuid
+  promotionId    String?      @db.Uuid
+  guestCount     Int?
+  subtotal       Decimal      @default(0) @db.Decimal(14, 2)
+  discountType   DiscountType?
+  discountValue  Decimal      @default(0) @db.Decimal(14, 2)
+  discountAmount Decimal      @default(0) @db.Decimal(14, 2)
+  taxAmount      Decimal      @default(0) @db.Decimal(14, 2)
+  serviceAmount  Decimal      @default(0) @db.Decimal(14, 2)
+  deliveryFee    Decimal      @default(0) @db.Decimal(14, 2)
+  total          Decimal      @default(0) @db.Decimal(14, 2)
+  /// إجمالي تكلفة المكونات وقت البيع — يُثبَّت لحساب الربح تاريخياً
+  costTotal      Decimal      @default(0) @db.Decimal(14, 2)
+  paidAmount     Decimal      @default(0) @db.Decimal(14, 2)
+  note           String?
+  /// مرجع الفاتورة الأصلية عند الاسترجاع
+  refundOfId     String?      @db.Uuid
+  cancelReason   String?
+  placedAt       DateTime?
+  completedAt    DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  deletedAt      DateTime?
+
+  table      DiningTable?    @relation(fields: [tableId], references: [id])
+  customer   Customer?       @relation(fields: [customerId], references: [id])
+  cashier    User            @relation(fields: [cashierId], references: [id])
+  shift      Shift?          @relation(fields: [shiftId], references: [id])
+  promotion  Promotion?      @relation(fields: [promotionId], references: [id])
+  refundOf   Order?          @relation("OrderRefund", fields: [refundOfId], references: [id])
+  refunds    Order[]         @relation("OrderRefund")
+  items      OrderItem[]
+  payments   Payment[]
+  stockMoves StockMovement[]
+
+  @@index([status, createdAt])
+  @@index([createdAt])
+  @@index([customerId])
+  @@index([shiftId])
+  @@map("orders")
+}
+
+model OrderItem {
+  id         String   @id @default(uuid()) @db.Uuid
+  orderId    String   @db.Uuid
+  productId  String   @db.Uuid
+  /// نسخة من الاسم والسعر وقت البيع
+  nameSnap   String
+  quantity   Decimal  @db.Decimal(10, 2)
+  unitPrice  Decimal  @db.Decimal(12, 2)
+  unitCost   Decimal  @default(0) @db.Decimal(12, 2)
+  discount   Decimal  @default(0) @db.Decimal(12, 2)
+  total      Decimal  @db.Decimal(14, 2)
+  note       String?
+  isVoided   Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  order     Order               @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product   Product             @relation(fields: [productId], references: [id])
+  modifiers OrderItemModifier[]
+
+  @@index([orderId])
+  @@map("order_items")
+}
+
+model OrderItemModifier {
+  id          String  @id @default(uuid()) @db.Uuid
+  orderItemId String  @db.Uuid
+  modifierId  String  @db.Uuid
+  nameSnap    String
+  price       Decimal @db.Decimal(12, 2)
+  quantity    Decimal @default(1) @db.Decimal(10, 2)
+
+  orderItem OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  modifier  Modifier  @relation(fields: [modifierId], references: [id])
+
+  @@map("order_item_modifiers")
+}
+
+model Payment {
+  id        String        @id @default(uuid()) @db.Uuid
+  orderId   String        @db.Uuid
+  method    PaymentMethod
+  amount    Decimal       @db.Decimal(14, 2)
+  reference String?
+  paidAt    DateTime      @default(now())
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@index([paidAt])
+  @@map("payments")
+}
+
+// ============================================================
+//  الورديات والإقفال اليومي
+// ============================================================
+
+model Shift {
+  id             String    @id @default(uuid()) @db.Uuid
+  userId         String    @db.Uuid
+  openingCash    Decimal   @default(0) @db.Decimal(14, 2)
+  expectedCash   Decimal   @default(0) @db.Decimal(14, 2)
+  countedCash    Decimal?  @db.Decimal(14, 2)
+  difference     Decimal?  @db.Decimal(14, 2)
+  totalSales     Decimal   @default(0) @db.Decimal(14, 2)
+  totalRefunds   Decimal   @default(0) @db.Decimal(14, 2)
+  ordersCount    Int       @default(0)
+  openedAt       DateTime  @default(now())
+  closedAt       DateTime?
+  note           String?
+
+  user   User    @relation(fields: [userId], references: [id])
+  orders Order[]
+
+  @@index([openedAt])
+  @@map("shifts")
+}
+
+// ============================================================
+//  الموظفون والرواتب
+// ============================================================
+
+model Employee {
+  id          String    @id @default(uuid()) @db.Uuid
+  photoId     String?   @db.Uuid
+  fullName    String
+  nationalId  String?   @unique
+  /// رقم الضمان الاجتماعي CNAS
+  cnasNumber  String?   @unique
+  phone       String?
+  address     String?
+  position    String
+  hireDate    DateTime
+  baseSalary  Decimal   @default(0) @db.Decimal(14, 2)
+  dailyWage   Decimal   @default(0) @db.Decimal(14, 2)
+  hourlyWage  Decimal   @default(0) @db.Decimal(14, 2)
+  overtimeRate Decimal  @default(0) @db.Decimal(14, 2)
+  isActive    Boolean   @default(true)
+  notes       String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  photo       Media?               @relation(fields: [photoId], references: [id])
+  user        User?
+  attendance  Attendance[]
+  adjustments EmployeeAdjustment[]
+  payslips    Payslip[]
+
+  @@index([isActive])
+  @@map("employees")
+}
+
+model Attendance {
+  id           String           @id @default(uuid()) @db.Uuid
+  employeeId   String           @db.Uuid
+  date         DateTime         @db.Date
+  status       AttendanceStatus @default(PRESENT)
+  checkIn      DateTime?
+  checkOut     DateTime?
+  workedHours  Decimal          @default(0) @db.Decimal(6, 2)
+  overtimeHours Decimal         @default(0) @db.Decimal(6, 2)
+  note         String?
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, date])
+  @@index([date])
+  @@map("attendance")
+}
+
+model EmployeeAdjustment {
+  id         String         @id @default(uuid()) @db.Uuid
+  employeeId String         @db.Uuid
+  type       AdjustmentType
+  amount     Decimal        @db.Decimal(14, 2)
+  reason     String?
+  /// الشهر المستهدف بصيغة YYYY-MM
+  period     String
+  createdBy  String?        @db.Uuid
+  createdAt  DateTime       @default(now())
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([employeeId, period])
+  @@map("employee_adjustments")
+}
+
+model PayrollRun {
+  id           String        @id @default(uuid()) @db.Uuid
+  period       String        @unique // YYYY-MM
+  status       PayrollStatus @default(DRAFT)
+  totalGross   Decimal       @default(0) @db.Decimal(14, 2)
+  totalNet     Decimal       @default(0) @db.Decimal(14, 2)
+  totalCnas    Decimal       @default(0) @db.Decimal(14, 2)
+  totalIrg     Decimal       @default(0) @db.Decimal(14, 2)
+  employerCost Decimal       @default(0) @db.Decimal(14, 2)
+  /// نسخة من إعدادات الاحتساب وقت التشغيل — القانون يتغيّر، والقسيمة القديمة لا
+  rulesSnap    Json?
+  approvedBy   String?       @db.Uuid
+  paidAt       DateTime?
+  createdAt    DateTime      @default(now())
+
+  payslips Payslip[]
+
+  @@map("payroll_runs")
+}
+
+model Payslip {
+  id             String    @id @default(uuid()) @db.Uuid
+  payrollRunId   String    @db.Uuid
+  employeeId     String    @db.Uuid
+  baseAmount     Decimal   @default(0) @db.Decimal(14, 2)
+  overtimeAmount Decimal   @default(0) @db.Decimal(14, 2)
+  overtimeHours  Decimal   @default(0) @db.Decimal(8, 2)
+  bonuses        Decimal   @default(0) @db.Decimal(14, 2)
+  allowances     Decimal   @default(0) @db.Decimal(14, 2)
+  /// الأجر الإجمالي قبل الاقتطاعات
+  grossPay       Decimal   @default(0) @db.Decimal(14, 2)
+  /// حصة العامل من الضمان الاجتماعي — تُقتطع من أجره
+  cnasEmployee   Decimal   @default(0) @db.Decimal(14, 2)
+  /// حصة المستخدِم — تكلفة على المطعم لا تُقتطع من العامل
+  cnasEmployer   Decimal   @default(0) @db.Decimal(14, 2)
+  /// الأجر الخاضع للضريبة بعد اقتطاع الضمان
+  taxableBase    Decimal   @default(0) @db.Decimal(14, 2)
+  /// الضريبة على الدخل الإجمالي
+  irg            Decimal   @default(0) @db.Decimal(14, 2)
+  penalties      Decimal   @default(0) @db.Decimal(14, 2)
+  advances       Decimal   @default(0) @db.Decimal(14, 2)
+  deductions     Decimal   @default(0) @db.Decimal(14, 2)
+  absentDays     Int       @default(0)
+  presentDays    Int       @default(0)
+  netPay         Decimal   @default(0) @db.Decimal(14, 2)
+  /// التكلفة الكاملة على المطعم = الإجمالي + حصة المستخدِم
+  employerCost   Decimal   @default(0) @db.Decimal(14, 2)
+  paidAt         DateTime?
+
+  payrollRun PayrollRun @relation(fields: [payrollRunId], references: [id], onDelete: Cascade)
+  employee   Employee   @relation(fields: [employeeId], references: [id])
+
+  @@unique([payrollRunId, employeeId])
+  @@map("payslips")
+}
+
+// ============================================================
+//  المصروفات والمحاسبة
+// ============================================================
+
+model ExpenseCategory {
+  id        String    @id @default(uuid()) @db.Uuid
+  name      String    @unique // إيجار، كهرباء، غاز، ماء...
+  isFixed   Boolean   @default(false)
+  color     String?
+  deletedAt DateTime?
+
+  expenses Expense[]
+
+  @@map("expense_categories")
+}
+
+model Expense {
+  id          String        @id @default(uuid()) @db.Uuid
+  categoryId  String        @db.Uuid
+  amount      Decimal       @db.Decimal(14, 2)
+  method      PaymentMethod @default(CASH)
+  description String?
+  receiptUrl  String?
+  spentAt     DateTime      @default(now())
+  createdBy   String?       @db.Uuid
+  createdAt   DateTime      @default(now())
+  deletedAt   DateTime?
+
+  category ExpenseCategory @relation(fields: [categoryId], references: [id])
+  user     User?           @relation(fields: [createdBy], references: [id])
+
+  @@index([spentAt])
+  @@index([categoryId, spentAt])
+  @@map("expenses")
+}
+
+model DailyClosing {
+  id            String    @id @default(uuid()) @db.Uuid
+  date          DateTime  @unique @db.Date
+  totalSales    Decimal   @default(0) @db.Decimal(14, 2)
+  totalCost     Decimal   @default(0) @db.Decimal(14, 2)
+  totalExpenses Decimal   @default(0) @db.Decimal(14, 2)
+  grossProfit   Decimal   @default(0) @db.Decimal(14, 2)
+  netProfit     Decimal   @default(0) @db.Decimal(14, 2)
+  cashIn        Decimal   @default(0) @db.Decimal(14, 2)
+  cashOut       Decimal   @default(0) @db.Decimal(14, 2)
+  closingCash   Decimal   @default(0) @db.Decimal(14, 2)
+  ordersCount   Int       @default(0)
+  closedBy      String?   @db.Uuid
+  closedAt      DateTime  @default(now())
+  note          String?
+
+  @@index([date])
+  @@map("daily_closings")
+}
+
+// ============================================================
+//  الإشعارات
+// ============================================================
+
+model Notification {
+  id        String           @id @default(uuid()) @db.Uuid
+  userId    String?          @db.Uuid
+  kind      NotificationKind
+  title     String
+  body      String?
+  link      String?
+  meta      Json?
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+// ============================================================
+//  الإعدادات العامة (مفتاح/قيمة)
+// ============================================================
+
+model Setting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+
+  @@map("settings")
+}
